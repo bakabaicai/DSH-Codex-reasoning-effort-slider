@@ -13,8 +13,9 @@
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "icon.svg", "locale", "README.md", "LICENSE"],
+  "files": ["index.js", "persistent-decision.js", "client.js", "cordis.patch.yml", "icon.svg", "locale", "README.md", "LICENSE"],
   "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.0",
     "@deepseek-ai/dsh": "^0.2.0-rc.2 || ^0.2.1-rc.2 || ^0.2.2-rc.5 || ^0.3.0-rc.1"
   },
   "dsh": {

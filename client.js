@@ -8,17 +8,76 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-codex-reasoning-effort-slider';
     // apply(ctx) 的 ctx 不会进入组件作用域，宿主服务通过这个模块级引用桥接。
     const sessionsRef = { current: undefined };
+    const persistentGlobalKey = 'dsh-codex-slider:persistent-global';
+    const persistentListeners = new Set();
+    let persistentGlobal = false;
+    let settingsBridge;
+    function persistentSnapshot() { return persistentGlobal; }
+    function subscribePersistent(listener) {
+      persistentListeners.add(listener);
+      return () => persistentListeners.delete(listener);
+    }
+    function publishPersistent(value) {
+      if (value === persistentGlobal) return;
+      persistentGlobal = value;
+      persistentListeners.forEach(listener => listener());
+    }
+    function connectPersistentSettings(ctx) {
+      const remote = ctx.remote.settings;
+      const bridge = { write };
+      let readId = 0;
+      settingsBridge = bridge;
+      async function read() {
+        const result = await remote.describe();
+        if (!result.ok) throw new Error(result.error?.message || 'Could not read Persistent settings');
+        const entry = result.value.namespaces.find(item => item.ns === NS);
+        if (typeof entry?.value?.persistentEnabled !== 'boolean') throw new Error('Persistent host settings unavailable');
+        return entry;
+      }
+      async function write(enabled) {
+        const entry = await read();
+        if (settingsBridge !== bridge) throw new Error('Persistent host disconnected');
+        const result = await remote.update(NS, { persistentEnabled: enabled }, entry.revision);
+        if (!result.ok) throw new Error(result.error?.message || 'Could not update Persistent settings');
+        if (settingsBridge === bridge) {
+          readId++;
+          publishPersistent(result.value.value.persistentEnabled === true);
+        }
+      }
+      async function refresh(migrate = false) {
+        const token = ++readId;
+        try {
+          const entry = await read();
+          if (settingsBridge !== bridge || token !== readId) return;
+          publishPersistent(entry.value.persistentEnabled);
+          if (migrate && entry.user?.persistentEnabled === undefined && localStorage.getItem(persistentGlobalKey) === 'on') {
+            const result = await remote.update(NS, { persistentEnabled: true }, entry.revision);
+            if (!result.ok) throw new Error(result.error?.message || 'Could not migrate Persistent setting');
+            if (settingsBridge === bridge) await refresh();
+          }
+          if (migrate) localStorage.removeItem(persistentGlobalKey);
+        } catch (error) {
+          console.warn('[effort-slider] Persistent settings:', error.message);
+        }
+      }
+      ctx.remote.$on('settings/document-updated', ns => { if (ns === NS) void refresh(); });
+      ctx.on('connection/reset', () => { void refresh(); });
+      ctx.effect(() => {
+        void refresh(true);
+        return () => { if (settingsBridge === bridge) { settingsBridge = undefined; publishPersistent(false); } };
+      });
+    }
     const zh = {
       choose: '选择模型', effort: '思考等级', team: '智能体团队', teamHint: '共享任务板协调多个智能体分工与进度', teamCost: '复杂任务更佳，token 开销更多', teamConfirm: '可能影响任务协作，\n增加后续用量开销，再次点击确认', teamTurningOn: '正在开启团队…', teamTurningOff: '正在关闭团队…', teamOn: '已开启智能体团队', teamOff: '已关闭智能体团队', teamFail: '切换团队模式失败，请稍后再试', teamBusy: '模型正在输出，稍后再试', teamUnavailable: '此会话不能切换团队模式',
       reset: '重置为默认', warning: '更快消耗使用额度', model: '切换模型', back: '返回',
-      loading: '正在加载模型', empty: '没有可用模型', unsupported: '此模型未提供思考等级', persistentLabel: '持续', persistentUsage: '使用最高思考档位（Ultra）', persistentBusy: '会话正在运行，结束后可开启持续',
+      loading: '正在加载模型', empty: '没有可用模型', unsupported: '此模型未提供思考等级', persistentLabel: '持续', persistentUsage: '适合的任务自动续做', persistentBusy: '会话正在运行，结束后可开启持续',
       retry: '重试', busy: '正在切换', failed: '切换失败', unavailable: '此会话不能切换模型',
       working: 'Working', elapsedHour: '小时', elapsedMinute: '分钟', elapsedSecond: '秒'
     };
     const en = {
       choose: 'Select model', effort: 'Reasoning effort', team: 'Agent teamwork', teamHint: 'Coordinates member tasks and progress on a shared board', teamCost: 'Better for complex tasks, with higher token use', teamConfirm: 'This may affect collaboration and increase later token use.\nClick again to confirm', teamTurningOn: 'Turning teamwork on…', teamTurningOff: 'Turning teamwork off…', teamOn: 'Agent teamwork on', teamOff: 'Agent teamwork off', teamFail: 'Could not switch teamwork, try again later', teamBusy: 'The model is still replying. Try again in a moment', teamUnavailable: 'Team mode is unavailable in this session',
       reset: 'Reset to default', warning: 'Consumes usage quota faster', model: 'Switch model', back: 'Back',
-      loading: 'Loading models', empty: 'No available models', unsupported: 'No reasoning levels for this model', persistentLabel: 'Persistent', persistentUsage: 'Uses the highest reasoning effort (Ultra)', persistentBusy: 'Wait for this turn to finish before enabling Persistent',
+      loading: 'Loading models', empty: 'No available models', unsupported: 'No reasoning levels for this model', persistentLabel: 'Persistent', persistentUsage: 'Continue suitable tasks', persistentBusy: 'Wait for this turn to finish before enabling Persistent',
       retry: 'Retry', busy: 'Switching', failed: 'Selection failed', unavailable: 'Model selection unavailable',
       working: 'Working', elapsedHour: 'h', elapsedMinute: 'm', elapsedSecond: 's'
     };
@@ -31,8 +90,8 @@ window.__ModuleLoader__.load({
     const infinityPath = 'M12 12c-2.3-2.8-3.7-4-5.7-4a4 4 0 0 0 0 8c2 0 3.4-1.2 5.7-4s3.7-4 5.7-4a4 4 0 0 1 0 8c-2 0-3.4-1.2-5.7-4Z';
     const workingStyles = `
       .dsh-codex-slider-working{
-        position:absolute;left:50%;bottom:8px;z-index:5;box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);
-        display:flex;align-items:center;gap:9px;height:36px;padding:0 14px;transform:translateX(-50%);
+        box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);margin-inline:auto;flex-shrink:0;
+        display:flex;align-items:center;gap:9px;height:36px;padding:0 14px;
         border:1px solid var(--dsw-alias-border-l2);border-radius:999px;corner-shape:round;
         background:linear-gradient(var(--dsw-alias-bg-layer-2),var(--dsw-alias-bg-layer-2)),Canvas;box-shadow:0 1px 3px rgba(0,0,0,.08);color:var(--dsw-alias-label-primary);
         font:400 13px/1 var(--dsw-font-family,system-ui);white-space:nowrap;pointer-events:none;overflow:hidden;
@@ -160,7 +219,12 @@ window.__ModuleLoader__.load({
       .dsh-codex-reasoning-effort-slider-endpoint[aria-pressed=false]:is(:hover,:focus-visible) .dsh-codex-reasoning-effort-slider-tooltip{
         opacity:1;visibility:visible;
       }
-      .dsh-codex-reasoning-effort-slider-persistent-usage{display:none;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;white-space:nowrap}
+      .dsh-codex-reasoning-effort-slider-persistent-usage{display:none;max-width:100%;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:15px;white-space:normal;overflow-wrap:anywhere;text-align:center}
+      .dsh-codex-reasoning-effort-slider-popup:has(.dsh-codex-reasoning-effort-slider-main.show-usage:not(.hidden)),.dsh-codex-reasoning-effort-slider-popup:has(.dsh-codex-reasoning-effort-slider-main:not(.hidden) .dsh-codex-reasoning-effort-slider-endpoint[aria-pressed=true]:is(:hover,:focus-visible)){height:auto}
+      .dsh-codex-reasoning-effort-slider-main:not(.hidden):is(.show-usage,:has(.dsh-codex-reasoning-effort-slider-endpoint[aria-pressed=true]:is(:hover,:focus-visible))){position:relative;height:auto;min-height:97px;padding:9px 43px 46px}
+      .dsh-codex-reasoning-effort-slider-main:not(.hidden):is(.show-usage,:has(.dsh-codex-reasoning-effort-slider-endpoint[aria-pressed=true]:is(:hover,:focus-visible))) .dsh-codex-reasoning-effort-slider-model-link{position:static;width:100%;height:auto;min-height:42px}
+      .dsh-codex-reasoning-effort-slider-main .dsh-codex-reasoning-effort-slider-rail{top:auto;bottom:13px}
+      .dsh-codex-reasoning-effort-slider-main .dsh-codex-reasoning-effort-slider-endpoint{top:auto;bottom:11px}
       .dsh-codex-reasoning-effort-slider-main.show-usage .dsh-codex-reasoning-effort-slider-model{display:none}
       .dsh-codex-reasoning-effort-slider-main.show-usage .dsh-codex-reasoning-effort-slider-persistent-usage{display:block}
       @media(prefers-reduced-motion:reduce){.dsh-codex-reasoning-effort-slider-rail::after,.dsh-codex-reasoning-effort-slider-popup.latching .dsh-codex-reasoning-effort-slider-endpoint{animation:none;transition:none}}
@@ -268,8 +332,8 @@ window.__ModuleLoader__.load({
         const startedAt = useSyncExternalStore(status.subscribe, () => starts.get(sessionId));
         return startedAt === undefined ? null : h(WorkingTimer, { key: JSON.stringify([sessionId, startedAt]), startedAt, t });
       }
-      ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
-        name: 'conversation.input.overlay', id: `${NS}:working`, locale: NS,
+      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock', id: `${NS}:working`, order: -10, locale: NS,
         inject: sessionId => ({ sessionId })
       }, WorkingBadge));
     }
@@ -291,7 +355,7 @@ window.__ModuleLoader__.load({
       const [pane, setPane] = useState('effort');
       const [fast, setFast] = useState(false);
       const [preview, setPreview] = useState(null);
-      const [modeScope, setModeScope] = useState(null);
+      const globalPersistent = useSyncExternalStore(subscribePersistent, persistentSnapshot, persistentSnapshot);
       const [holdPhase, setHoldPhase] = useState('idle');
       const [hovered, setHovered] = useState(-1);
       const [dragging, setDragging] = useState(false);
@@ -331,9 +395,10 @@ window.__ModuleLoader__.load({
         .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
       const savedEffort = selection?.reasoningEffort || model?.reasoning?.defaultEffort;
       const canPersist = efforts.some(effort => effort.id === 'max');
-      const modeKey = canPersist && sessionId != null && model
-        ? `dsh-codex-slider-mode:${JSON.stringify([sessionId, group.id, model.id])}` : null;
-      const savedPersistent = savedEffort === 'max' && modeKey !== null && modeScope === modeKey;
+      const modeKey = canPersist && sessionId != null && model ? persistentGlobalKey : null;
+      const modeIdentity = canPersist && sessionId != null && model
+        ? JSON.stringify([sessionId, group?.id, model.id]) : null;
+      const savedPersistent = savedEffort === 'max' && modeKey !== null && globalPersistent;
       const displayed = preview || (savedPersistent ? persistentMode : savedEffort);
       const persistent = displayed === persistentMode;
       const index = Math.max(0, efforts.findIndex(e => e.id === displayed));
@@ -346,27 +411,28 @@ window.__ModuleLoader__.load({
       const running = Boolean(locked || state.pending);
       const disabled = Boolean(locked || !available || running);
       const motion = useRef({ speed: 0, from: 0, target: 0, changedAt: 0, travel: 0, burst: 0 });
-      latest.current = { open: present, fast, ultra, persistent, pane, disabled, modeKey, sessionRunning };
-
-      useLayoutEffect(() => {
-        let scope = null;
-        try { if (modeKey && localStorage.getItem(modeKey) === 'on') scope = modeKey; } catch {}
-        setModeScope(scope);
-      }, [modeKey]);
+      latest.current = { open: present, fast, ultra, persistent, pane, disabled, modeKey, modeIdentity, sessionRunning };
 
       useEffect(() => () => {
         clearTimeout(holdTimerRef.current);
         latchTimersRef.current.forEach(clearTimeout);
-      }, [modeKey]);
+      }, [modeIdentity]);
 
-      function setPersistent(enabled) {
-        if (!modeKey) return;
-        setModeScope(enabled ? modeKey : null);
+      async function setPersistent(enabled) {
         try {
-          if (enabled) localStorage.setItem(modeKey, 'on');
-          else localStorage.removeItem(modeKey);
-        } catch {}
+          if (!settingsBridge) throw new Error(t('unavailable'));
+          await settingsBridge.write(enabled);
+          return true;
+        } catch (cause) {
+          if (mountedRef.current) setError(cause.message || t('failed'));
+          return false;
+        }
       }
+
+      useEffect(() => {
+        if (!globalPersistent || disabled || !selection || !modeIdentity || savedEffort === 'max' || busyRef.current || sessionRunning) return;
+        void commit({ ...selection, reasoningEffort: 'max' }, modeIdentity);
+      }, [globalPersistent, disabled, modeIdentity, savedEffort, sessionRunning]);
 
       // 运行中被挂起的档位：等回合结束、滑块重新可用时再补提交，而不是直接丢掉用户的意图。
       useEffect(() => {
@@ -437,7 +503,7 @@ window.__ModuleLoader__.load({
         } catch { return false; }
         return false;
       }
-      async function commit(next, persistentKey = null) {
+      async function commit(next, persistentGuard = null) {
         if (disabled || busyRef.current || !next) return;
         busyRef.current = true;
         setBusy(true);
@@ -445,9 +511,9 @@ window.__ModuleLoader__.load({
         try {
           // 二次确认：走到这里才发现回合已经开始，就把提交交还给挂起队列。
           const turnRunning = await sessionBusy();
-          if (persistentKey && (!mountedRef.current || latest.current.modeKey !== persistentKey)) return;
-          if (turnRunning || (persistentKey && latest.current.sessionRunning)) {
-            if (persistentKey) throw new Error(t('persistentBusy'));
+          if (persistentGuard && (!mountedRef.current || latest.current.modeIdentity !== persistentGuard)) return;
+          if (turnRunning || (persistentGuard && latest.current.sessionRunning)) {
+            if (persistentGuard) throw new Error(t('persistentBusy'));
             pendingRef.current = next.reasoningEffort ?? null;
             return;
           }
@@ -468,11 +534,12 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      function chooseEffort(id) {
+      async function chooseEffort(id) {
         if (!selection || busyRef.current || !efforts.some(e => e.id === id)) return;
         latchTimersRef.current.forEach(clearTimeout);
         setHoldPhase('idle');
-        setPersistent(false);
+        if (globalPersistent && !(await setPersistent(false))) return;
+        if (!mountedRef.current || latest.current.modeIdentity !== modeIdentity) return;
         // 运行中不落盘：先记住用户的意图，回合结束后由轮询 effect 补提交。
         // 否则宿主把旧档位的 thinking 块写进历史、新档位发下一次请求，API 直接 400。
         showEffort(id);
@@ -682,9 +749,9 @@ window.__ModuleLoader__.load({
           setError(t('persistentBusy'));
           return;
         }
-        if (savedEffort !== 'max' && !(await commit({ ...selection, reasoningEffort: 'max' }, modeKey))) return;
-        if (!mountedRef.current || latest.current.modeKey !== modeKey) return;
-        setPersistent(true);
+        if (savedEffort !== 'max' && !(await commit({ ...selection, reasoningEffort: 'max' }, modeIdentity))) return;
+        if (!mountedRef.current || latest.current.modeIdentity !== modeIdentity) return;
+        if (!(await setPersistent(true)) || !mountedRef.current || latest.current.modeIdentity !== modeIdentity) return;
         previewRef.current = null;
         setPreview(null);
         setMessage(false);
@@ -892,6 +959,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'modelDirectories', 'sessions', 'locale', 'remote', 'remote.session'],
       apply(ctx) {
         ctx.effect(() => { sessionsRef.current = ctx.sessions; });
+        ctx.inject(['remote.settings'], connectPersistentSettings);
         ctx.effect(() => ctx.locale.register(NS, { zh, en }));
         ctx.inject(['uiSession.sessionStatus'], mountWorkingBadge);
         // remote 命名空间是独立的 cordis service（key 为 remote.agentTeams）。
