@@ -384,7 +384,7 @@ window.__ModuleLoader__.load({
       const pendingRef = useRef(null);
       const holdTimerRef = useRef(0);
       const latchTimersRef = useRef([]);
-      const timersRef = useRef([]);
+      const animationTimersRef = useRef([]);
       const confirmTimerRef = useRef(0);
       const noticeTimerRef = useRef(0);
       const latest = useRef({});
@@ -466,13 +466,15 @@ window.__ModuleLoader__.load({
         mountedRef.current = true;
         return () => {
           mountedRef.current = false;
-          timersRef.current.forEach(clearTimeout);
+          animationTimersRef.current.forEach(clearTimeout);
+          clearTimeout(noticeTimerRef.current);
+          clearTimeout(confirmTimerRef.current);
         };
       }, []);
       function enterUltra() {
-        timersRef.current.forEach(clearTimeout);
+        animationTimersRef.current.forEach(clearTimeout);
         setMessage(true);
-        timersRef.current = [
+        animationTimersRef.current = [
           setTimeout(() => { motion.current.burst = performance.now(); }, 220),
           setTimeout(() => { if (mountedRef.current) setMessage(false); }, 1800)
         ];
@@ -483,7 +485,7 @@ window.__ModuleLoader__.load({
         setPreview(id);
         if (id === 'max' && before !== 'max' && before !== persistentMode) enterUltra();
         else if (id !== 'max') {
-          timersRef.current.forEach(clearTimeout);
+          animationTimersRef.current.forEach(clearTimeout);
           motion.current.burst = 0;
           setMessage(false);
         }
@@ -568,9 +570,9 @@ window.__ModuleLoader__.load({
         setNotice(text);
         if (duration) {
           noticeTimerRef.current = setTimeout(() => {
+            noticeTimerRef.current = 0;
             if (mountedRef.current) setNotice('');
           }, duration);
-          timersRef.current.push(noticeTimerRef.current);
         }
       }
       async function toggleTeam() {
@@ -588,7 +590,6 @@ window.__ModuleLoader__.load({
             setConfirmOff(false);
             setNotice('');
           }, 4000);
-          timersRef.current.push(confirmTimerRef.current);
           return;
         }
         const previous = teamOn;
@@ -600,7 +601,6 @@ window.__ModuleLoader__.load({
         const slowTimer = setTimeout(() => {
           if (mountedRef.current) setNotice(next ? t('teamTurningOn') : t('teamTurningOff'));
         }, 400);
-        timersRef.current.push(slowTimer);
         try {
           const failure = await (typeof setTeamMode === 'function'
             ? setTeamMode(next)
@@ -686,14 +686,14 @@ window.__ModuleLoader__.load({
           last = time;
           const current = latest.current;
           const m = motion.current;
-          const target = current.ultra && current.fast && !reducedMotion.matches ? 1 : 0;
+          const target = (current.ultra || current.persistent) && current.fast && !reducedMotion.matches ? 1 : 0;
           if (target !== m.target) {
             m.from = m.speed; m.target = target; m.changedAt = time;
           }
           const p = Math.min(1, Math.max(0, (time - m.changedAt) / (m.target ? 600 : 750)));
           m.speed = m.from + (m.target - m.from) * p * p * (3 - 2 * p);
           if (current.ultra && !reducedMotion.matches) m.travel += delta * m.speed;
-          if (current.persistent && !reducedMotion.matches) persistentSeconds += delta;
+          if (current.persistent && !reducedMotion.matches) persistentSeconds += delta * (1 + 2 * m.speed);
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           bctx.clearRect(0, 0, 144, 144);
           if (current.open) {
@@ -775,7 +775,7 @@ window.__ModuleLoader__.load({
           if (holdTimerRef.current) return;
           showEffort('max');
           setMessage(false);
-          timersRef.current.forEach(clearTimeout);
+          animationTimersRef.current.forEach(clearTimeout);
           setHoldPhase('holding');
           holdTimerRef.current = setTimeout(() => {
             holdTimerRef.current = 0;
@@ -834,7 +834,7 @@ window.__ModuleLoader__.load({
         setDragging(false);
         previewRef.current = null;
         setPreview(null);
-        timersRef.current.forEach(clearTimeout);
+        animationTimersRef.current.forEach(clearTimeout);
         motion.current.burst = 0;
         setMessage(false);
       }
@@ -855,7 +855,7 @@ window.__ModuleLoader__.load({
         const same = selection?.provider === provider && selection?.model === nextModel.id;
         const id = same ? savedEffort : nextModel.reasoning?.defaultEffort;
         setPane('effort');
-        timersRef.current.forEach(clearTimeout);
+        animationTimersRef.current.forEach(clearTimeout);
         motion.current.burst = 0;
         setMessage(false);
         void commit({ provider, model: nextModel.id, ...(id ? { reasoningEffort: id } : {}) });
